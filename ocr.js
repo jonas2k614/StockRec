@@ -2,8 +2,8 @@ const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models
 const DEFAULT_FLASH_MODEL = 'gemini-flash-lite-latest';
 const FALLBACK_FLASH_MODEL = 'gemini-flash-latest';
 
-const MAX_IMAGE_EDGE = 1024;
-const JPEG_QUALITY = 0.75;
+const MAX_IMAGE_EDGE = 1600;
+const JPEG_QUALITY = 0.85;
 const REQUEST_TIMEOUT_MS = 60000;
 
 let resolvedModelName = DEFAULT_FLASH_MODEL;
@@ -348,7 +348,7 @@ export async function recognizeScreenshot(file, apiKeyInput, { onStage, signal }
     const generationConfig = {
       responseMimeType: 'application/json',
       temperature: 0.1,
-      maxOutputTokens: 2048
+      maxOutputTokens: 4096
     };
     if (thinkingCfg) {
       generationConfig.thinkingConfig = thinkingCfg;
@@ -493,9 +493,10 @@ export async function recognizeScreenshotsBatch(files, { apiKey, onProgress, sig
   }
 
   const allTrades = [];
+  const failedFiles = [];
   const total = files.length;
 
-  // 逐張依序呼叫，避免觸發免費額度 429 速率限制
+  // 逐張依序呼叫，避免觸發免費額度 429 速率限制，並提供局部容錯
   for (let i = 0; i < total; i += 1) {
     const file = files[i];
     const notify = (stage) => {
@@ -509,21 +510,48 @@ export async function recognizeScreenshotsBatch(files, { apiKey, onProgress, sig
       }
     };
     notify('準備辨識...');
-    const items = await recognizeScreenshot(file, key, {
-      onStage: notify,
-      signal
-    });
-    items.forEach((item) => {
-      allTrades.push({
-        ...item,
-        sourceFile: file.name
+    try {
+      const items = await recognizeScreenshot(file, key, {
+        onStage: notify,
+        signal
       });
-    });
+      items.forEach((item) => {
+        allTrades.push({
+          ...item,
+          sourceFile: file.name
+        });
+      });
+    } catch (err) {
+      const errCode = err?.code || '';
+      // 致命或使用者主動取消錯誤直接中斷
+      if (['ABORTED', 'MISSING_API_KEY', 'AUTH_ERROR', 'OFFLINE'].includes(errCode)) {
+        throw err;
+      }
+
+      const errMsg = err?.message || '辨識失敗';
+      // 遇到 429 額度限制時，標記本張與後續尚未處理的檔案並保留前面已辨識結果
+      if (errCode === 'RATE_LIMIT') {
+        for (let j = i; j < total; j += 1) {
+          failedFiles.push({
+            fileName: files[j].name,
+            message: errMsg
+          });
+        }
+        break;
+      }
+
+      // 其他單張錯誤（逾時、解析失敗、503 等）記錄後繼續下一張
+      failedFiles.push({
+        fileName: file.name,
+        message: errMsg
+      });
+    }
   }
 
   return {
     trades: allTrades,
-    imageCount: total
+    imageCount: total,
+    failedFiles
   };
 }
 

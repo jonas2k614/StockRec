@@ -64,6 +64,110 @@ export async function addTrade(tradeInput) {
   return record;
 }
 
+export async function bulkAddTrades(tradeInputs) {
+  if (!Array.isArray(tradeInputs) || tradeInputs.length === 0) {
+    return [];
+  }
+  const baseNow = Date.now();
+  const records = tradeInputs.map((input, idx) => {
+    const normalized = normalizeTradeInput(input);
+    const ts = baseNow + idx;
+    return {
+      id: generateId(),
+      ...normalized,
+      createdAt: ts,
+      updatedAt: ts
+    };
+  });
+
+  await db.transaction('rw', db.trades, async () => {
+    await db.trades.bulkAdd(records);
+  });
+
+  return records;
+}
+
+export async function importTradesWithDedup(rawList) {
+  if (!Array.isArray(rawList)) {
+    throw new Error('還原資料格式須為陣列');
+  }
+
+  return db.transaction('rw', db.trades, async () => {
+    const existingRows = await db.trades.toArray();
+    const existingIds = new Set(existingRows.map((r) => String(r.id)));
+    const existingFps = new Set(existingRows.map((r) => String(r.fingerprint)));
+
+    const toInsert = [];
+    let skipped = 0;
+    let invalid = 0;
+    const now = Date.now();
+
+    for (let i = 0; i < rawList.length; i += 1) {
+      const raw = rawList[i];
+      let normalized;
+      try {
+        normalized = normalizeTradeInput(raw || {});
+      } catch {
+        invalid += 1;
+        continue;
+      }
+
+      const rawId = typeof raw?.id === 'string' ? raw.id.trim() : '';
+
+      if (rawId) {
+        // 帶有 id 時優先以 id 去重，保留同日同股同價位合法多筆交易
+        if (existingIds.has(rawId)) {
+          skipped += 1;
+          continue;
+        }
+        const createdAt =
+          typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt)
+            ? raw.createdAt
+            : now + i;
+        const updatedAt =
+          typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt)
+            ? raw.updatedAt
+            : createdAt;
+
+        toInsert.push({
+          id: rawId,
+          ...normalized,
+          createdAt,
+          updatedAt
+        });
+        existingIds.add(rawId);
+        existingFps.add(normalized.fingerprint);
+      } else {
+        // 無 id 時退回以 fingerprint 去重
+        if (existingFps.has(normalized.fingerprint)) {
+          skipped += 1;
+          continue;
+        }
+        const newId = generateId();
+        const ts = now + i;
+        toInsert.push({
+          id: newId,
+          ...normalized,
+          createdAt: ts,
+          updatedAt: ts
+        });
+        existingIds.add(newId);
+        existingFps.add(normalized.fingerprint);
+      }
+    }
+
+    if (toInsert.length > 0) {
+      await db.trades.bulkAdd(toInsert);
+    }
+
+    return {
+      added: toInsert.length,
+      skipped,
+      invalid
+    };
+  });
+}
+
 export async function updateTrade(id, changes) {
   const existing = await db.trades.get(id);
   if (!existing) {
@@ -123,6 +227,8 @@ window.StockLogDB = {
   db,
   buildFingerprint,
   addTrade,
+  bulkAddTrades,
+  importTradesWithDedup,
   updateTrade,
   deleteTrade,
   getTradesByMonth,

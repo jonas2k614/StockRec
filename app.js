@@ -1,6 +1,8 @@
 import {
   db,
   addTrade,
+  bulkAddTrades,
+  importTradesWithDedup,
   updateTrade,
   deleteTrade,
   getTradesByMonth,
@@ -27,6 +29,7 @@ import {
 const SETTINGS_KEYS = {
   gemini_api_key: 'gemini_api_key',
   gas_webapp_url: 'gas_webapp_url',
+  sync_secret: 'sync_secret',
   drive_folder_name: 'drive_folder_name',
   default_export_format: 'default_export_format',
   auto_upload_drive: 'auto_upload_drive'
@@ -35,6 +38,7 @@ const SETTINGS_KEYS = {
 const SETTINGS_DEFAULTS = {
   gemini_api_key: '',
   gas_webapp_url: '',
+  sync_secret: '',
   drive_folder_name: 'StockTradeLogs',
   default_export_format: 'xlsx',
   auto_upload_drive: false
@@ -54,6 +58,8 @@ const state = {
   toastTimer: null,
   selectedFiles: [],
   isRecognizing: false,
+  isSubmittingTrade: false,
+  isDeletingTrade: false,
   ocrAbortController: null,
   reviewItems: []
 };
@@ -109,6 +115,8 @@ const els = {
   settingGeminiKey: document.getElementById('settingGeminiKey'),
   btnToggleApiKey: document.getElementById('btnToggleApiKey'),
   settingGasUrl: document.getElementById('settingGasUrl'),
+  settingSyncSecret: document.getElementById('settingSyncSecret'),
+  btnToggleSyncSecret: document.getElementById('btnToggleSyncSecret'),
   settingDriveFolder: document.getElementById('settingDriveFolder'),
   settingAutoUpload: document.getElementById('settingAutoUpload'),
   btnTestDriveConnection: document.getElementById('btnTestDriveConnection'),
@@ -402,7 +410,7 @@ function updateReviewSummaryAndButton() {
   els.btnBatchSave.disabled = checkedCount === 0;
 }
 
-function createReviewField({ label, type, value, step, min, placeholder, extraClass = '', onInput }) {
+function createReviewField({ label, type, value, step, min, placeholder, inputMode, extraClass = '', onInput }) {
   const wrap = document.createElement('div');
   wrap.className = 'review-field';
 
@@ -416,6 +424,7 @@ function createReviewField({ label, type, value, step, min, placeholder, extraCl
   if (step !== undefined) input.step = String(step);
   if (min !== undefined) input.min = String(min);
   if (placeholder) input.placeholder = placeholder;
+  if (inputMode) input.inputMode = inputMode;
 
   input.addEventListener('input', (e) => onInput(e.target.value, input));
 
@@ -538,6 +547,7 @@ function renderReviewList() {
         value: item.pnl === '' ? '' : String(item.pnl),
         step: 1,
         placeholder: '-20884',
+        inputMode: 'text',
         extraClass: getPnlClass(item.pnl),
         onInput: (val, inputEl) => {
           item.pnl = val;
@@ -551,6 +561,7 @@ function renderReviewList() {
         value: item.roi === '' ? '' : String(item.roi),
         step: 0.01,
         placeholder: '-12.53',
+        inputMode: 'text',
         extraClass: getPnlClass(item.roi),
         onInput: (val, inputEl) => {
           item.roi = val;
@@ -617,7 +628,7 @@ async function handleStartOcr() {
 
   try {
     const files = state.selectedFiles.map((entry) => entry.file);
-    const { trades } = await recognizeScreenshotsBatch(files, {
+    const { trades, failedFiles = [] } = await recognizeScreenshotsBatch(files, {
       apiKey,
       signal: state.ocrAbortController.signal,
       onProgress: ({ current, total, stage }) => {
@@ -629,10 +640,25 @@ async function handleStartOcr() {
 
     els.ocrProgressFill.style.width = '100%';
 
-    if (trades.length === 0) {
+    if (trades.length > 0) {
+      await appendRecognizedTradesToReview(trades);
+    }
+
+    if (failedFiles.length > 0) {
+      const failSummary = failedFiles
+        .map((f) => `${f.fileName}（${f.message}）`)
+        .join('；');
+      const prefix =
+        trades.length > 0
+          ? `已保留成功辨識的 ${trades.length} 筆交易，但有 ${failedFiles.length} 張截圖失敗：`
+          : `${failedFiles.length} 張截圖辨識失敗：`;
+      showOcrAlert(`${prefix}${failSummary}`);
+      if (trades.length > 0) {
+        showToast(`已擷取 ${trades.length} 筆交易（${failedFiles.length} 張失敗）`, { durationMs: 3600 });
+      }
+    } else if (trades.length === 0) {
       showOcrAlert('截圖中未辨識到任何交易明細，請確認圖片清晰度，或使用下方「手動新增交易」。');
     } else {
-      await appendRecognizedTradesToReview(trades);
       showToast(`辨識完成，共擷取 ${trades.length} 筆交易`);
     }
   } catch (err) {
@@ -698,19 +724,17 @@ async function handleBatchSaveReview() {
 
   els.btnBatchSave.disabled = true;
   try {
-    const savedDates = [];
-    for (const { item } of checkedEntries) {
-      await addTrade({
-        code: item.code,
-        name: item.name,
-        date: item.date,
-        volume: item.volume,
-        pnl: item.pnl,
-        roi: item.roi
-      });
-      savedDates.push(String(item.date).trim());
-    }
-    const savedCount = checkedEntries.length;
+    const batchPayload = checkedEntries.map(({ item }) => ({
+      code: item.code,
+      name: item.name,
+      date: item.date,
+      volume: item.volume,
+      pnl: item.pnl,
+      roi: item.roi
+    }));
+    await bulkAddTrades(batchPayload);
+    const savedDates = batchPayload.map((item) => String(item.date).trim());
+    const savedCount = batchPayload.length;
     state.reviewItems = [];
     renderReviewList();
     clearSelectedImages();
@@ -797,11 +821,14 @@ async function triggerAutoUploadIfEnabled(affectedDates = []) {
   const cfg = getSyncConfig();
   if (!cfg.autoUploadDrive || !cfg.gasUrl) return;
 
-  const months = affectedDates
-    .map((d) => String(d || '').slice(0, 7))
-    .filter((m) => /^\d{4}-\d{2}$/.test(m))
-    .sort();
-  const targetMonth = months.length > 0 ? months[months.length - 1] : 'ALL';
+  const uniqueMonths = Array.from(
+    new Set(
+      affectedDates
+        .map((d) => String(d || '').slice(0, 7))
+        .filter((m) => /^\d{4}-\d{2}$/.test(m))
+    )
+  ).sort();
+  const targetMonths = uniqueMonths.length > 0 ? uniqueMonths : ['ALL'];
 
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     showToast('本機已儲存，但雲端上傳失敗（目前離線，可稍後至月度紀錄手動補傳）', {
@@ -810,20 +837,46 @@ async function triggerAutoUploadIfEnabled(affectedDates = []) {
     return;
   }
 
-  try {
-    const trades = await getTradesByMonth(targetMonth);
-    if (trades.length === 0) return;
-    const file = buildExportFile(trades, cfg.defaultExportFormat, targetMonth, true);
-    const result = await uploadFileToDrive(file, cfg);
-    showToast(`已自動備份至 Drive：${result.fileName || file.fileName}`, {
-      linkUrl: result.fileUrl || '',
+  const succeeded = [];
+  const failed = [];
+
+  for (const targetMonth of targetMonths) {
+    try {
+      const trades = await getTradesByMonth(targetMonth);
+      if (trades.length === 0) continue;
+      const file = buildExportFile(trades, cfg.defaultExportFormat, targetMonth, true);
+      const result = await uploadFileToDrive(file, cfg);
+      succeeded.push({
+        month: targetMonth,
+        fileName: result.fileName || file.fileName,
+        fileUrl: result.fileUrl || ''
+      });
+    } catch {
+      failed.push(targetMonth);
+    }
+  }
+
+  if (failed.length === 0 && succeeded.length === 1) {
+    showToast(`已自動備份至 Drive：${succeeded[0].fileName}`, {
+      linkUrl: succeeded[0].fileUrl,
       linkText: '開啟雲端檔案',
       durationMs: 5500
     });
-  } catch {
-    showToast('本機已儲存，但雲端上傳失敗（可稍後至月度紀錄手動補傳）', {
-      durationMs: 4500
-    });
+  } else if (failed.length === 0 && succeeded.length > 1) {
+    showToast(
+      `已自動備份 ${succeeded.length} 個月份至 Drive（${succeeded.map((s) => s.month).join('、')}）`,
+      { durationMs: 5000 }
+    );
+  } else if (failed.length > 0 && succeeded.length > 0) {
+    showToast(
+      `已自動上傳 ${succeeded.length} 個月份，但失敗月份：${failed.join('、')}（可至月度紀錄手動補傳）`,
+      { durationMs: 5500 }
+    );
+  } else if (failed.length > 0) {
+    showToast(
+      `本機已儲存，但雲端上傳失敗（${failed.join('、')}，可稍後至月度紀錄手動補傳）`,
+      { durationMs: 4500 }
+    );
   }
 }
 
@@ -889,42 +942,7 @@ async function handleImportJsonBackup(event) {
       return;
     }
 
-    let added = 0;
-    let skipped = 0;
-    let invalid = 0;
-    const seenFingerprints = new Set();
-
-    for (const raw of list) {
-      const code = String(raw?.code ?? '').trim();
-      const name = String(raw?.name ?? '').trim();
-      const date = String(raw?.date ?? '').trim();
-      const volume = Math.round(Number(raw?.volume));
-      const pnl = Math.round(Number(raw?.pnl));
-      const roi = Number(Number(raw?.roi).toFixed(2));
-
-      if (
-        !code ||
-        !name ||
-        !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
-        !Number.isInteger(volume) ||
-        volume <= 0 ||
-        !Number.isFinite(pnl) ||
-        !Number.isFinite(roi)
-      ) {
-        invalid += 1;
-        continue;
-      }
-
-      const fp = buildFingerprint({ code, date, volume, pnl, roi });
-      if (seenFingerprints.has(fp) || (await hasFingerprint(fp))) {
-        skipped += 1;
-        continue;
-      }
-
-      await addTrade({ code, name, date, volume, pnl, roi });
-      seenFingerprints.add(fp);
-      added += 1;
-    }
+    const { added, skipped, invalid } = await importTradesWithDedup(list);
 
     await Promise.all([refreshHomeStats(), refreshRecordsView()]);
     const invalidNote = invalid > 0 ? `，格式錯誤 ${invalid} 筆` : '';
@@ -1153,6 +1171,7 @@ function closeDeleteConfirmModal() {
 
 async function handleTradeFormSubmit(event) {
   event.preventDefault();
+  if (state.isSubmittingTrade) return;
   clearTradeFormError();
 
   const payload = {
@@ -1177,27 +1196,33 @@ async function handleTradeFormSubmit(event) {
     return showTradeFormError('請輸入正確的報酬率百分比');
   }
 
+  state.isSubmittingTrade = true;
+  els.btnSubmitTrade.disabled = true;
   try {
     if (state.editingTradeId) {
       await updateTrade(state.editingTradeId, payload);
       closeTradeModal();
       showToast('已更新交易紀錄');
+      await Promise.all([refreshHomeStats(), refreshRecordsView()]);
     } else {
       await addTrade(payload);
       closeTradeModal();
       showToast('已新增交易紀錄');
       await Promise.all([refreshHomeStats(), refreshRecordsView()]);
       triggerAutoUploadIfEnabled([payload.date]);
-      return;
     }
-    await Promise.all([refreshHomeStats(), refreshRecordsView()]);
   } catch (err) {
     showTradeFormError(err.message || '儲存失敗，請檢查輸入內容');
+  } finally {
+    state.isSubmittingTrade = false;
+    els.btnSubmitTrade.disabled = false;
   }
 }
 
 async function handleConfirmDelete() {
-  if (!state.editingTradeId) return;
+  if (!state.editingTradeId || state.isDeletingTrade) return;
+  state.isDeletingTrade = true;
+  els.btnConfirmDelete.disabled = true;
   try {
     await deleteTrade(state.editingTradeId);
     closeDeleteConfirmModal();
@@ -1207,6 +1232,9 @@ async function handleConfirmDelete() {
   } catch (err) {
     closeDeleteConfirmModal();
     showToast(`刪除失敗：${err.message || '未知錯誤'}`);
+  } finally {
+    state.isDeletingTrade = false;
+    els.btnConfirmDelete.disabled = false;
   }
 }
 
@@ -1215,6 +1243,7 @@ async function handleConfirmDelete() {
 function loadSettings() {
   const geminiKey = localStorage.getItem(SETTINGS_KEYS.gemini_api_key) ?? SETTINGS_DEFAULTS.gemini_api_key;
   const gasUrl = localStorage.getItem(SETTINGS_KEYS.gas_webapp_url) ?? SETTINGS_DEFAULTS.gas_webapp_url;
+  const syncSecret = localStorage.getItem(SETTINGS_KEYS.sync_secret) ?? SETTINGS_DEFAULTS.sync_secret;
   const driveFolder = localStorage.getItem(SETTINGS_KEYS.drive_folder_name) ?? SETTINGS_DEFAULTS.drive_folder_name;
   const exportFormat = localStorage.getItem(SETTINGS_KEYS.default_export_format) ?? SETTINGS_DEFAULTS.default_export_format;
   const autoUploadRaw = localStorage.getItem(SETTINGS_KEYS.auto_upload_drive);
@@ -1222,6 +1251,7 @@ function loadSettings() {
 
   els.settingGeminiKey.value = geminiKey;
   els.settingGasUrl.value = gasUrl;
+  els.settingSyncSecret.value = syncSecret;
   els.settingDriveFolder.value = driveFolder || SETTINGS_DEFAULTS.drive_folder_name;
   els.settingAutoUpload.checked = autoUpload;
 
@@ -1236,6 +1266,7 @@ function loadSettings() {
 function saveSettings({ silent = false } = {}) {
   const geminiKey = els.settingGeminiKey.value.trim();
   const gasUrl = els.settingGasUrl.value.trim();
+  const syncSecret = els.settingSyncSecret.value.trim();
   const driveFolder = els.settingDriveFolder.value.trim() || SETTINGS_DEFAULTS.drive_folder_name;
   const selectedRadio = els.settingsForm.querySelector('input[name="default_export_format"]:checked');
   const exportFormat = selectedRadio ? selectedRadio.value : SETTINGS_DEFAULTS.default_export_format;
@@ -1243,6 +1274,7 @@ function saveSettings({ silent = false } = {}) {
 
   localStorage.setItem(SETTINGS_KEYS.gemini_api_key, geminiKey);
   localStorage.setItem(SETTINGS_KEYS.gas_webapp_url, gasUrl);
+  localStorage.setItem(SETTINGS_KEYS.sync_secret, syncSecret);
   localStorage.setItem(SETTINGS_KEYS.drive_folder_name, driveFolder);
   localStorage.setItem(SETTINGS_KEYS.default_export_format, exportFormat);
   localStorage.setItem(SETTINGS_KEYS.auto_upload_drive, String(autoUpload));
@@ -1359,6 +1391,11 @@ function bindEvents() {
     const isPassword = els.settingGeminiKey.type === 'password';
     els.settingGeminiKey.type = isPassword ? 'text' : 'password';
     els.btnToggleApiKey.textContent = isPassword ? '隱藏' : '顯示';
+  });
+  els.btnToggleSyncSecret.addEventListener('click', () => {
+    const isPassword = els.settingSyncSecret.type === 'password';
+    els.settingSyncSecret.type = isPassword ? 'text' : 'password';
+    els.btnToggleSyncSecret.textContent = isPassword ? '隱藏' : '顯示';
   });
 
   els.settingsForm.addEventListener('submit', (e) => {

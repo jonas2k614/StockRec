@@ -87,7 +87,7 @@ function buildXlsxOutput(sortedTrades) {
       String(t.date ?? ''),
       Math.round(Number(t.volume) || 0),
       Math.round(Number(t.pnl) || 0),
-      formatRoiExport(t.roi)
+      (Number(t.roi) || 0) / 100
     ]);
   });
 
@@ -115,7 +115,9 @@ function buildXlsxOutput(sortedTrades) {
     }
     const roiAddr = XLSX.utils.encode_cell({ r, c: 5 });
     if (ws[roiAddr]) {
-      ws[roiAddr].t = 's';
+      ws[roiAddr].t = 'n';
+      ws[roiAddr].v = (Number(sortedTrades[r - 1].roi) || 0) / 100;
+      ws[roiAddr].z = '0.00%';
     }
   }
 

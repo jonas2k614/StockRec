@@ -1,4 +1,4 @@
-const CACHE_NAME = 'stocklog-v3';
+const CACHE_NAME = 'stocklog-v4';
 
 const CORE_ASSETS = [
   './',
@@ -14,7 +14,7 @@ const CORE_ASSETS = [
 ];
 
 const CDN_ASSETS = [
-  'https://unpkg.com/dexie@4/dist/dexie.js',
+  'https://unpkg.com/dexie@4.0.11/dist/dexie.min.js',
   'https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js'
 ];
 

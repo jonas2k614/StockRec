@@ -12,13 +12,14 @@ export class SyncError extends Error {
 export function getSyncConfig() {
   return {
     gasUrl: (localStorage.getItem('gas_webapp_url') || '').trim(),
+    syncSecret: (localStorage.getItem('sync_secret') || '').trim(),
     folderName: (localStorage.getItem('drive_folder_name') || 'StockTradeLogs').trim() || 'StockTradeLogs',
     defaultExportFormat: localStorage.getItem('default_export_format') === 'csv' ? 'csv' : 'xlsx',
     autoUploadDrive: localStorage.getItem('auto_upload_drive') === 'true'
   };
 }
 
-async function postToGas(gasUrl, payload) {
+async function postToGas(gasUrl, payload, syncSecret = '') {
   const url = (gasUrl || '').trim();
   if (!url) {
     throw new SyncError('尚未設定 Apps Script Web App 網址，請先前往「設定」填入。', {
@@ -36,13 +37,18 @@ async function postToGas(gasUrl, payload) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), SYNC_TIMEOUT_MS);
 
+  const requestPayload = {
+    ...payload,
+    secret: String(syncSecret || '').trim()
+  };
+
   let response;
   try {
     // 一律使用 text/plain;charset=utf-8 避免觸發瀏覽器 CORS preflight 失敗
     response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(requestPayload),
       signal: controller.signal
     });
   } catch (err) {
@@ -82,21 +88,29 @@ async function postToGas(gasUrl, payload) {
 
 export async function pingDriveConnection(overrideConfig = {}) {
   const cfg = { ...getSyncConfig(), ...overrideConfig };
-  return postToGas(cfg.gasUrl, {
-    action: 'ping',
-    folderName: cfg.folderName
-  });
+  return postToGas(
+    cfg.gasUrl,
+    {
+      action: 'ping',
+      folderName: cfg.folderName
+    },
+    cfg.syncSecret
+  );
 }
 
 export async function uploadFileToDrive({ fileName, mimeType, base64 }, overrideConfig = {}) {
   const cfg = { ...getSyncConfig(), ...overrideConfig };
-  return postToGas(cfg.gasUrl, {
-    action: 'uploadFile',
-    folderName: cfg.folderName,
-    fileName,
-    mimeType,
-    base64Data: base64
-  });
+  return postToGas(
+    cfg.gasUrl,
+    {
+      action: 'uploadFile',
+      folderName: cfg.folderName,
+      fileName,
+      mimeType,
+      base64Data: base64
+    },
+    cfg.syncSecret
+  );
 }
 
 window.StockLogSync = {

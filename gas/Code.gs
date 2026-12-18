@@ -11,9 +11,11 @@
  *      "https://www.googleapis.com/auth/script.external_request"
  *    ]
  * 4. 儲存後，上方選單選「authorizeDrive」按「執行」完成授權。
- * 5. 點右上角「部署」→「新增部署作業」（或「管理部署作業」建立新版本）→ 類型選「網頁應用程式」：
+ * 5. （建議安全性設定）在「專案設定 ＞ 指令碼屬性」新增屬性：
+ *    屬性名稱填 SYNC_SECRET，值填入自訂密鑰（須與 StockLog PWA 設定頁的 Sync Secret 一致）。
+ * 6. 點右上角「部署」→「新增部署作業」（或「管理部署作業」建立新版本）→ 類型選「網頁應用程式」：
  *    「執行身分」選「我」，「誰可以存取」選「所有人」。
- * 6. 複製網頁應用程式網址（/exec）貼至 StockLog PWA 設定頁。
+ * 7. 複製網頁應用程式網址（/exec）貼至 StockLog PWA 設定頁。
  */
 
 var DRIVE_API_FILES = 'https://www.googleapis.com/drive/v3/files';
@@ -140,6 +142,19 @@ function doPost(e) {
     }
 
     var body = JSON.parse(e.postData.contents);
+
+    // 若 GAS 指令碼屬性有設定 SYNC_SECRET，強制驗證請求密鑰
+    var expectedSecret = PropertiesService.getScriptProperties().getProperty('SYNC_SECRET');
+    if (expectedSecret && String(expectedSecret).trim() !== '') {
+      var providedSecret = String(body.secret || '').trim();
+      if (providedSecret !== String(expectedSecret).trim()) {
+        return jsonResponse_({
+          status: 'error',
+          message: '同步密鑰驗證失敗，請檢查設定頁的 Sync Secret'
+        });
+      }
+    }
+
     var action = body.action;
     var folderName = (body.folderName || 'StockTradeLogs').toString().trim() || 'StockTradeLogs';
 

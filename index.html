@@ -55,7 +55,7 @@
               <polyline points="21 15 16 10 5 21"></polyline>
             </svg>
             <span class="upload-cta">點此選取券商截圖（可多選）</span>
-            <span class="upload-hint">自動等比縮放至 1024px JPEG 壓縮，加快辨識並節省額度</span>
+            <span class="upload-hint">自動等比縮放至 1600px JPEG 壓縮，加快辨識並節省額度</span>
           </label>
 
           <!-- Selected Images Preview -->
@@ -245,6 +245,24 @@
           </div>
 
           <div class="form-group">
+            <label for="settingSyncSecret" class="form-label">Sync Secret（同步密鑰，選填）</label>
+            <div class="input-with-action">
+              <input
+                type="password"
+                id="settingSyncSecret"
+                name="sync_secret"
+                class="text-input"
+                placeholder="若 GAS 有設定 SYNC_SECRET 請填入"
+                autocomplete="off"
+                spellcheck="false"
+              >
+              <button type="button" id="btnToggleSyncSecret" class="btn-icon-toggle" aria-label="顯示或隱藏 Sync Secret">
+                顯示
+              </button>
+            </div>
+          </div>
+
+          <div class="form-group">
             <label for="settingDriveFolder" class="form-label">Google Drive 資料夾名稱</label>
             <input
               type="text"
@@ -396,7 +414,7 @@
           </div>
           <div class="form-group">
             <label for="tradeRoi" class="form-label">報酬率 (%)</label>
-            <input type="number" id="tradeRoi" name="roi" class="text-input" placeholder="如 -12.53 或 6.00" step="0.01" inputmode="decimal" required>
+            <input type="number" id="tradeRoi" name="roi" class="text-input" placeholder="如 -12.53 或 6.00" step="0.01" inputmode="text" required>
           </div>
         </div>
 
@@ -450,7 +468,7 @@
   <!-- Toast Container -->
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="https://unpkg.com/dexie@4/dist/dexie.js"></script>
+  <script src="https://unpkg.com/dexie@4.0.11/dist/dexie.min.js"></script>
   <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
   <script type="module" src="./ocr.js"></script>
   <script type="module" src="./export.js"></script>

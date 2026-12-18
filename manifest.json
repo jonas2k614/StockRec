@@ -1,0 +1,19 @@
+{
+  "name": "StockLog PWA — 股票交易紀錄",
+  "short_name": "StockLog",
+  "description": "個人自用股票已實現損益紀錄與匯出 PWA",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
